@@ -7,7 +7,11 @@ SteamCommunity.prototype.getMarketItem = function(appid, hashName, currency, cal
 		currency = 1;
 	}
 	var self = this;
-	this.httpRequest("https://steamcommunity.com/market/listings/" + appid + "/" + encodeURIComponent(hashName), function(err, response, body) {
+	this.httpRequest({
+		"uri": "https://steamcommunity.com/market/listings/" + appid + "/" + encodeURIComponent(hashName),
+		// The new market page only embeds its JSON data in uncompressed responses
+		"gzip": false
+	}, function(err, response, body) {
 		if (err) {
 			callback(err);
 			return;
@@ -88,10 +92,66 @@ function CMarketItem(appid, hashName, community, body, $) {
 
 	this.quantity = 0;
 	this.lowestPrice = 0;
+
+	this._isNewMarketPage = false;
+	this._loadFailed = false;
+	this._orderbook = null;
+	this._bucketPrice = false;
+	var loaderDataMatch = body.match(/SSR\.loaderData\s*=\s*([\s\S]*?);\s*window\.SSR\.client/);
+	if (loaderDataMatch) {
+		// The new market page is server-side rendered and embeds its data as JSON
+		this._isNewMarketPage = true;
+		try {
+			var loaderData = JSON.parse(loaderDataMatch[1]);
+			var pageData = JSON.parse(loaderData[3]);
+			this.commodity = pageData.bCommodity === true;
+
+			if (pageData.success === false) {
+				this._loadFailed = true;
+			}
+
+			var renderContextMatch = body.match(/SSR\.renderContext\s*=\s*JSON\.parse\(("(?:\\.|[^"\\])*")\);/);
+			if (renderContextMatch) {
+				var renderContext = JSON.parse(JSON.parse(renderContextMatch[1]));
+				var queries = JSON.parse(renderContext.queryData).queries || [];
+				var i, queryHash;
+				for (i = 0; i < queries.length; i++) {
+					queryHash = JSON.parse(queries[i].queryHash);
+					if (queryHash[0] == "market" && queryHash[1] == "orderbook" && queryHash[2] == appid && queryHash[3] == hashName) {
+						this._orderbook = queries[i].state && queries[i].state.data;
+						break;
+					}
+				}
+
+				if (!this._orderbook && !this.commodity) {
+					// This item belongs to a group page and only the group's fallback item has an embedded order book
+					var buckets = pageData.buckets || [];
+					for (i = 0; i < buckets.length; i++) {
+						if (buckets[i].bucket_id == hashName && buckets[i].min_price) {
+							this.lowestPrice = parseInt(buckets[i].min_price, 10) / 100;
+							this._bucketPrice = true;
+							break;
+						}
+					}
+				}
+			}
+
+			var browseContext = JSON.parse(loaderData[0]).storeBrowseContext || {};
+			this._country = browseContext.country || this._country;
+			this._language = browseContext.language || this._language;
+		} catch (e) {
+			// ignore
+		}
+	}
 	// TODO: Buying listings and placing buy orders
 }
 
 CMarketItem.prototype.updatePrice = function (currency, callback) {
+	if (this._loadFailed) {
+		callback && callback(new Error("There are no listings for this item."));
+		return;
+	}
+
 	if (this.commodity) {
 		this.updatePriceForCommodity(currency, callback);
 	} else {
@@ -102,6 +162,29 @@ CMarketItem.prototype.updatePrice = function (currency, callback) {
 CMarketItem.prototype.updatePriceForCommodity = function(currency, callback) {
 	if(!this.commodity) {
 		throw new Error("Cannot update price for non-commodity item");
+	}
+
+	if (this._orderbook) {
+		// The new market page embeds the order book in the page itself
+		this.quantity = parseInt(this._orderbook.cSellOrders, 10) || 0;
+		this.buyQuantity = parseInt(this._orderbook.cBuyOrders, 10) || 0;
+		this.lowestPrice = parseInt(this._orderbook.amtMinSellOrder, 10) || 0;
+		this.highestBuyOrder = parseInt(this._orderbook.amtMaxBuyOrder, 10) || 0;
+
+		if(callback) {
+			callback(null);
+		}
+
+		return;
+	}
+
+	if (this._isNewMarketPage) {
+		// The order book couldn't be read from the new market page, and it no longer provides an item_nameid
+		if(callback) {
+			callback(new Error("Unable to parse order book data from market page"));
+		}
+
+		return;
 	}
 
 	var self = this;
@@ -146,6 +229,27 @@ CMarketItem.prototype.updatePriceForCommodity = function(currency, callback) {
 CMarketItem.prototype.updatePriceForNonCommodity = function (currency, callback) {
 	if(this.commodity) {
 		throw new Error("Cannot update price for commodity item");
+	}
+
+	if (this._orderbook) {
+		// The new market page embeds the order book in the page itself
+		this.quantity = parseInt(this._orderbook.cSellOrders, 10) || 0;
+		this.lowestPrice = (parseInt(this._orderbook.amtMinSellOrder, 10) || 0) / 100;
+
+		callback && callback(null);
+		return;
+	}
+
+	if (this._isNewMarketPage) {
+		if (this._bucketPrice) {
+			// The new market page only embeds an order book for one item per group; the lowest price
+			// for other items in the group was already read from their bucket in the constructor
+			callback && callback(null);
+		} else {
+			callback && callback(new Error("Unable to parse order book data from market page"));
+		}
+
+		return;
 	}
 
 	var self = this;
