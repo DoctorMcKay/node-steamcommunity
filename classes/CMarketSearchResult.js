@@ -64,8 +64,14 @@ SteamCommunity.prototype.marketSearch = function(options, callback) {
 			}
 
 			var rows = $('.market_listing_row_link');
-			for(var i = 0; i < rows.length; i++) {
-				results.push(new CMarketSearchResult($(rows[i])));
+			// Report malformed listing data through the callback instead of throwing from the HTTP handler.
+			try {
+				for(var i = 0; i < rows.length; i++) {
+					results.push(new CMarketSearchResult($(rows[i])));
+				}
+			} catch (err) {
+				callback(err);
+				return;
 			}
 
 			if(body.start + body.pagesize >= body.total_count) {
