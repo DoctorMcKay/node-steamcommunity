@@ -31,7 +31,12 @@ SteamCommunity.prototype.getSteamSharedFile = function(sharedFileId, callback) {
 	};
 
 	// Get DOM of sharedfile
-	this.httpRequestGet(`https://steamcommunity.com/sharedfiles/filedetails/?id=${sharedFileId}`, (err, res, body) => {
+	this.httpRequestGet(`https://steamcommunity.com/sharedfiles/filedetails/?id=${sharedFileId}&l=english`, (err, res, body) => { // Request page in english so that the Posted scraping below works
+		if (err) {
+			callback(err);
+			return;
+		}
+
 		try {
 
 			/* --------------------- Preprocess output --------------------- */
@@ -54,15 +59,25 @@ SteamCommunity.prototype.getSteamSharedFile = function(sharedFileId, callback) {
 
 			// Dynamically map stats_table descriptions to values. This holds Unique Visitors and Current Favorites
 			let statsTableObj = {};
-			let statsTable    = $(".stats_table").children();
+			let statsTable    = $(".stats_table tr");
 
-			Object.keys(statsTable).forEach((e) => {
-				if (isNaN(e)) {
-					return; // Ignore invalid entries
+			statsTable.each((i, e) => {
+				let cells = $(e).children("td");
+
+				if (cells.length < 2) {
+					cells = $(e).find("td");
 				}
 
-				// Value description is at index 3, value data at index 1
-				statsTableObj[statsTable[e].children[3].children[0].data] = statsTable[e].children[1].children[0].data.replace(/,/g, ""); // Remove commas from 1k+ values
+				if (cells.length < 2) {
+					return;
+				}
+
+				let value = $(cells[0]).text().trim();
+				let description = $(cells[1]).text().trim();
+
+				if (description) {
+					statsTableObj[description] = value.replace(/,/g, "");
+				}
 			});
 
 
@@ -77,9 +92,11 @@ SteamCommunity.prototype.getSteamSharedFile = function(sharedFileId, callback) {
 
 
 			// Find postDate and convert to timestamp
-			let posted = detailsStatsObj["Posted"].trim();
+			let posted = detailsStatsObj["Posted"] || null; // Set to null if "posted" could not be found as Steam translates dates and parsing it below will return a wrong result
 
-			sharedfile.postDate = Helpers.decodeSteamTime(posted);
+			if (posted) {
+				sharedfile.postDate = Helpers.decodeSteamTime(posted.trim()); // Only parse if posted is defined to avoid errors
+			}
 
 
 			// Find resolution if artwork or screenshot
@@ -118,18 +135,20 @@ SteamCommunity.prototype.getSteamSharedFile = function(sharedFileId, callback) {
 
 
 			// Determine type by looking at the second breadcrumb. Find the first separator as it has a unique name and go to the next element which holds our value of interest
-			let breadcrumb = $(".breadcrumbs > .breadcrumb_separator").next().get(0).children[0].data || "";
+			let breadcrumb = $(".breadcrumbs > .breadcrumb_separator").next().get(0) || $(".breadcrumbs").get(0).children[1]; // Some artworks only have one breadcrumb like "username's Artwork" so let's check that as a backup
 
-			if (breadcrumb.includes("Screenshot")) {
-				sharedfile.type = ESharedFileType.Screenshot;
-			}
+			if (breadcrumb) { // If neither could be found then leave type at null
+				if (breadcrumb.children[0].data.includes("Screenshot")) {
+					sharedfile.type = ESharedFileType.Screenshot;
+				}
 
-			if (breadcrumb.includes("Artwork")) {
-				sharedfile.type = ESharedFileType.Artwork;
-			}
+				if (breadcrumb.children[0].data.includes("Artwork")) {
+					sharedfile.type = ESharedFileType.Artwork;
+				}
 
-			if (breadcrumb.includes("Guide")) {
-				sharedfile.type = ESharedFileType.Guide;
+				if (breadcrumb.children[0].data.includes("Guide")) {
+					sharedfile.type = ESharedFileType.Guide;
+				}
 			}
 
 
